@@ -1034,16 +1034,22 @@ fn probe_offset(url: &str) -> u64 {
         .map_or(0, |len| len / 2)
 }
 
-fn probe_stream_url_with(agent: &ureq::Agent, url: &str, user_agent: &str) -> bool {
+fn probe_stream_url_with(agent: &ureq::Agent, url: &str, user_agent: &str) -> Result<(), String> {
     let at = probe_offset(url);
     let mut req = agent.get(url).set("Range", &format!("bytes={at}-{at}"));
     if !user_agent.is_empty() {
         req = req.set("User-Agent", user_agent);
     }
-    matches!(req.call(), Ok(r) if matches!(r.status(), 200 | 206))
+    match req.call() {
+        Ok(r) if matches!(r.status(), 200 | 206) => Ok(()),
+        Ok(r) => Err(format!("http {}", r.status())),
+        Err(ureq::Error::Status(code, _)) => Err(format!("http {code}")),
+        // The kind alone: the full message carries the signed URL.
+        Err(ureq::Error::Transport(t)) => Err(t.kind().to_string()),
+    }
 }
 
-fn probe_stream_url(url: &str, user_agent: &str) -> bool {
+fn probe_stream_url(url: &str, user_agent: &str) -> Result<(), String> {
     probe_stream_url_with(&FASTPATH_AGENT, url, user_agent)
 }
 
@@ -1097,60 +1103,90 @@ fn resolve_via_innertube(p: &ResolveParams) -> Result<ResolvedStream, String> {
     if !fastpath_circuit_allows() {
         return Err("InnerTube fast-path circuit open".into());
     }
-    let visitor = match fastpath_visitor(&p.hl, &p.gl) {
-        Ok(v) => v,
-        Err(e) => {
-            record_fastpath_failure();
-            return Err(e);
+    // YouTube now and then hands out URLs it then refuses. Asking again as a
+    // new visitor takes about a second; yt-dlp, on a slow box, over a minute.
+    let mut result = innertube_attempt(p);
+    if let Err(AttemptError::UrlRefused(e)) = &result {
+        eprintln!("cattube: {e}; asking again");
+        forget_fastpath_visitor();
+        result = innertube_attempt(p);
+    }
+    match result {
+        Ok(resolved) => {
+            record_fastpath_success();
+            Ok(resolved)
         }
-    };
+        Err(AttemptError::InvalidId) => Err("Invalid video ID".into()),
+        Err(AttemptError::UrlRefused(e) | AttemptError::Failed(e)) => {
+            record_fastpath_failure();
+            Err(e)
+        }
+    }
+}
+
+enum AttemptError {
+    /// Not YouTube's fault: does not count against the circuit.
+    InvalidId,
+    /// The answer was fine, but the CDN refused its URLs.
+    UrlRefused(String),
+    Failed(String),
+}
+
+fn forget_fastpath_visitor() {
+    *FASTPATH_VISITOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn innertube_attempt(p: &ResolveParams) -> Result<ResolvedStream, AttemptError> {
+    let visitor = fastpath_visitor(&p.hl, &p.gl).map_err(AttemptError::Failed)?;
     let body = yt::player_body_fastpath(&p.video_id, &p.hl, &p.gl, &visitor)
-        .ok_or_else(|| "Invalid video ID".to_string())?;
-    let text = match fastpath_post("player", &body, &visitor) {
-        Ok(t) => t,
-        Err(e) => {
-            record_fastpath_failure();
-            return Err(e);
-        }
-    };
+        .ok_or(AttemptError::InvalidId)?;
+    let text = fastpath_post("player", &body, &visitor).map_err(AttemptError::Failed)?;
     let Some(resolved) = stream::parse_innertube_player(&text, &p.video_id, &p.sub_langs) else {
         if text.contains("\"LOGIN_REQUIRED\"") {
             // the visitorData was refused: the next video asks for a new one
-            *FASTPATH_VISITOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            forget_fastpath_visitor();
         }
-        record_fastpath_failure();
-        return Err("InnerTube fast-path response incomplete".into());
+        return Err(AttemptError::Failed(
+            "InnerTube fast-path response incomplete".into(),
+        ));
     };
     let Some(sel) = stream::select_stream(&resolved, p.max_height, p.codec, p.hdr, p.low_power)
     else {
-        record_fastpath_failure();
-        return Err("InnerTube fast-path had no selectable stream".into());
+        return Err(AttemptError::Failed(
+            "InnerTube fast-path had no selectable stream".into(),
+        ));
     };
     // Video and audio both: either can be the one YouTube refuses.
-    let (video_ok, audio_ok) = std::thread::scope(|sc| {
+    let (video, audio) = std::thread::scope(|sc| {
         let audio = sc.spawn(|| {
             sel.audio_url
                 .as_deref()
-                .is_none_or(|a| probe_stream_url(a, &resolved.user_agent))
+                .map_or(Ok(()), |a| probe_stream_url(a, &resolved.user_agent))
         });
         (
             probe_stream_url(&sel.video_url, &resolved.user_agent),
-            audio.join().unwrap_or(false),
+            audio
+                .join()
+                .unwrap_or_else(|_| Err("probe thread panicked".into())),
         )
     });
-    if !(video_ok && audio_ok) {
-        record_fastpath_failure();
-        return Err("InnerTube stream URL probe failed".into());
+    for (what, result) in [("video", video), ("audio", audio)] {
+        if let Err(e) = result {
+            return Err(AttemptError::UrlRefused(format!(
+                "InnerTube {what} URL refused ({e})"
+            )));
+        }
     }
-    record_fastpath_success();
     Ok(resolved)
 }
 
 fn resolve_stream(p: &ResolveParams) -> Result<ResolvedStream, String> {
-    if !p.is_live
-        && let Ok(resolved) = resolve_via_innertube(p)
-    {
-        return Ok(resolved);
+    if !p.is_live {
+        match resolve_via_innertube(p) {
+            Ok(resolved) => return Ok(resolved),
+            // The slow path takes over; say why, or a slow start has no trace.
+            Err(e) => eprintln!("cattube: {e}; asking yt-dlp"),
+        }
     }
     resolve_via_server(&p.video_id, &p.sub_langs, p.is_live)
 }
@@ -4281,9 +4317,9 @@ mod player_tests {
             .timeout_read(Duration::from_secs(2))
             .build();
         let url = format!("http://{addr}/videoplayback");
-        assert!(probe_stream_url_with(&agent, &url, "Custom-Probe/1.0"));
-        assert!(probe_stream_url_with(&agent, &url, "Custom-Probe/1.0"));
-        assert!(!probe_stream_url_with(&agent, &url, "Custom-Probe/1.0"));
+        assert!(probe_stream_url_with(&agent, &url, "Custom-Probe/1.0").is_ok());
+        assert!(probe_stream_url_with(&agent, &url, "Custom-Probe/1.0").is_ok());
+        assert!(probe_stream_url_with(&agent, &url, "Custom-Probe/1.0").is_err());
         server.join().unwrap();
     }
 }
