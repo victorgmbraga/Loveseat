@@ -146,7 +146,8 @@ impl Prefs {
                     if let Ok(n) = v.parse::<u32>()
                         && cattube_core::player::BUFFERS.contains(&n)
                     {
-                        p.buffer = n;
+                        let sizes = cattube_core::player::buffers(tight_memory);
+                        p.buffer = n.min(sizes[sizes.len() - 1]);
                     }
                 }
                 "sponsorblock_categories" => {
@@ -276,5 +277,8 @@ mod tests {
         assert_eq!(Prefs::parse("", true, true).buffer, 32);
         assert_eq!(Prefs::parse("buffer = 64\n", true, true).buffer, 64);
         assert_eq!(Prefs::parse("buffer = 32\n", false, false).buffer, 32);
+        // A saved buffer the device cannot hold becomes the largest it can.
+        assert_eq!(Prefs::parse("buffer = 768\n", true, true).buffer, 64);
+        assert_eq!(Prefs::parse("buffer = 768\n", true, false).buffer, 768);
     }
 }

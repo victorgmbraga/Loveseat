@@ -627,7 +627,8 @@ impl App {
             SettingRow::Hdr => self.prefs.hdr = !self.prefs.hdr,
             SettingRow::Subtitles => self.prefs.subs_on = !self.prefs.subs_on,
             SettingRow::Buffer => {
-                self.prefs.buffer = prefs::cycle(&player::BUFFERS, self.prefs.buffer, d)
+                let sizes = player::buffers(cattube_core::env::tight_memory());
+                self.prefs.buffer = prefs::cycle(sizes, self.prefs.buffer, d)
             }
             SettingRow::SubtitleLanguage => {
                 let languages = ["en", "pt", "de", "fr", "es", "hi"];

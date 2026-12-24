@@ -636,6 +636,16 @@ fn format_string_in(
 /// shaky connections on desktops.
 pub const BUFFERS: [u32; 4] = [32, 64, 256, 768];
 
+/// The buffer sizes a device can hold: with 1 GiB of RAM (`tight_memory`), a
+/// larger one would fill the memory during a long video.
+pub fn buffers(tight_memory: bool) -> &'static [u32] {
+    if tight_memory {
+        &BUFFERS[..2]
+    } else {
+        &BUFFERS
+    }
+}
+
 /// Countries for recommendations (YouTube's region codes).
 pub const REGIONS: [&str; 16] = [
     "US", "GB", "IN", "CA", "AU", "DE", "FR", "ES", "IT", "NL", "BR", "MX", "JP", "KR", "PL", "TR",
