@@ -730,7 +730,7 @@ pub fn select_stream(
     low_power: bool,
 ) -> Option<SelectedPlayback> {
     select_stream_in(
-        crate::player::LIMITS,
+        crate::player::BuildLimits::current(),
         resolved,
         max_height,
         codec,
@@ -773,14 +773,16 @@ fn select_stream_in(
     let fps30 = |v: &VideoFormat| v.fps <= 0.0 || v.fps <= 30.5;
     let fps60 = |v: &VideoFormat| v.fps <= 0.0 || v.fps <= 60.5;
 
+    let hfr = limits.avc60_height;
+
     let mut chosen: Option<&VideoFormat> = None;
     if low_power {
         match codec {
             Codec::Avc => {
-                if max_height > 720 {
+                if max_height > hfr {
                     chosen = chosen.or_else(|| {
                         pick_best(&videos, has_audio, resolved.is_live, hdr, codec, |v| {
-                            v.height > 720
+                            v.height > hfr
                                 && v.height <= max_height
                                 && sdr_ok(v)
                                 && fps30(v)
@@ -790,7 +792,7 @@ fn select_stream_in(
                     chosen = chosen.or_else(|| {
                         pick_best(&videos, has_audio, resolved.is_live, hdr, codec, |v| {
                             v.height > 0
-                                && v.height <= 720
+                                && v.height <= hfr
                                 && sdr_ok(v)
                                 && fps60(v)
                                 && codec_matches(&v.vcodec, Codec::Avc)
@@ -1244,6 +1246,28 @@ mod tests {
         .unwrap();
         assert_eq!(lp1080.video_url, "https://cdn.example/avc1080_30.mp4");
 
+        // A device that keeps up with 1080p60 H.264 gets it.
+        let hfr = crate::player::BuildLimits {
+            avc60_height: 1080,
+            ..crate::player::BuildLimits::NONE
+        };
+        let mut s60 = s.clone();
+        let mut avc = s60.videos[2].clone();
+        avc.url = "https://cdn.example/avc1080_60.mp4".into();
+        avc.fps = 60.0;
+        s60.videos.push(avc);
+        let pick = |limits, s: &ResolvedStream| {
+            select_stream_in(limits, s, 1080, Codec::Avc, false, true)
+                .unwrap()
+                .video_url
+        };
+        assert_eq!(pick(hfr, &s60), "https://cdn.example/avc1080_60.mp4");
+        assert_eq!(pick(hfr, &s), "https://cdn.example/avc1080_30.mp4");
+        assert_eq!(
+            pick(crate::player::BuildLimits::NONE, &s60),
+            "https://cdn.example/avc1080_30.mp4"
+        );
+
         // Low-power VP9 avoids 60fps and avoids AV1, falling back to 1080p30 AVC when VP9 30fps SDR is absent.
         let lp_vp9 = select_stream_in(
             crate::player::BuildLimits::NONE,
@@ -1303,6 +1327,7 @@ mod tests {
         let avc_720 = BuildLimits {
             max_height: 720,
             codecs: &[Codec::Avc],
+            ..BuildLimits::NONE
         };
         // "Best" and a VP9 preference still end at 720p AVC.
         for (h, codec, low_power) in [(0, Codec::Vp9, false), (1080, Codec::Av1, true)] {
@@ -1313,12 +1338,14 @@ mod tests {
         let vp9 = BuildLimits {
             max_height: 0,
             codecs: &[Codec::Vp9],
+            ..BuildLimits::NONE
         };
         let sel = select_stream_in(vp9, &s, 720, Codec::Avc, false, true).unwrap();
         assert!(sel.video_url.ends_with(".webm"), "{}", sel.video_url);
         let none = BuildLimits {
             max_height: 480,
             codecs: &[Codec::Vp9],
+            ..BuildLimits::NONE
         };
         assert_eq!(
             select_stream_in(none, &s, 0, Codec::Vp9, false, false),

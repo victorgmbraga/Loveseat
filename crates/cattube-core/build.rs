@@ -3,18 +3,21 @@
 //!                              (4320, 2160, 1440, 1080, 720 or 480)
 //!   CATTUBE_CODECS=avc,vp9     the only video codecs offered and played
 //!                              (any of av1, vp9, avc; h264 = avc)
+//!   CATTUBE_AVC60_HEIGHT=1080  the highest resolution at which low-power
+//!                              devices play H.264 at 60 fps (default 720)
 //! Unset or empty, nothing is limited. A wrong value stops the build.
 use std::{env, fs, path::PathBuf};
 
 const HEIGHTS: [u32; 6] = [4320, 2160, 1440, 1080, 720, 480];
 
-fn max_height() -> u32 {
-    let Some(raw) = env::var("CATTUBE_MAX_HEIGHT")
+/// The height in the variable `name`, or `unset` without one.
+fn height(name: &str, unset: u32) -> u32 {
+    let Some(raw) = env::var(name)
         .ok()
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty())
     else {
-        return 0;
+        return unset;
     };
     let h = match raw.as_str() {
         "8k" => 4320,
@@ -23,7 +26,7 @@ fn max_height() -> u32 {
     };
     assert!(
         HEIGHTS.contains(&h),
-        "CATTUBE_MAX_HEIGHT: {raw:?} is not one of 4320, 2160, 1440, 1080, 720, 480"
+        "{name}: {raw:?} is not one of 4320, 2160, 1440, 1080, 720, 480"
     );
     h
 }
@@ -54,11 +57,13 @@ fn codecs() -> Vec<&'static str> {
 fn main() {
     println!("cargo:rerun-if-env-changed=CATTUBE_MAX_HEIGHT");
     println!("cargo:rerun-if-env-changed=CATTUBE_CODECS");
+    println!("cargo:rerun-if-env-changed=CATTUBE_AVC60_HEIGHT");
     let codecs: Vec<String> = codecs().iter().map(|c| format!("Codec::{c}")).collect();
     let code = format!(
-        "BuildLimits {{ max_height: {}, codecs: &[{}] }}\n",
-        max_height(),
-        codecs.join(", ")
+        "BuildLimits {{ max_height: {}, codecs: &[{}], avc60_height: {} }}\n",
+        height("CATTUBE_MAX_HEIGHT", 0),
+        codecs.join(", "),
+        height("CATTUBE_AVC60_HEIGHT", 720)
     );
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("build_limits.rs");
     fs::write(out, code).unwrap();
