@@ -414,13 +414,16 @@ impl Codec {
 pub const RESOLUTIONS: [u32; 7] = [0, 4320, 2160, 1440, 1080, 720, 480];
 
 /// What a build may play, fixed when it is compiled (see `build.rs`):
-/// `CATTUBE_MAX_HEIGHT` and `CATTUBE_CODECS`.
+/// `CATTUBE_MAX_HEIGHT`, `CATTUBE_CODECS` and `CATTUBE_AVC60_HEIGHT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuildLimits {
     /// The highest resolution; 0 = no limit.
     pub max_height: u32,
     /// The codecs allowed, in [`Codec::ALL`]'s order; never empty.
     pub codecs: &'static [Codec],
+    /// The highest resolution at which low-power devices play H.264 at up to
+    /// 60 fps; above it they prefer `<= 30 fps`.
+    pub avc60_height: u32,
 }
 
 /// This build's limits.
@@ -430,7 +433,28 @@ impl BuildLimits {
     pub const NONE: BuildLimits = BuildLimits {
         max_height: 0,
         codecs: &Codec::ALL,
+        avc60_height: 720,
     };
+
+    /// These limits with the 60 fps height lowered by `CATTUBE_AVC60_HEIGHT`
+    /// at run time: a launcher can ask for less on a slow connection.
+    fn with_avc60(self, height: Option<&str>) -> Self {
+        let lower = height
+            .and_then(|h| h.trim().parse::<u32>().ok())
+            .filter(|h| RESOLUTIONS[1..].contains(h));
+        BuildLimits {
+            avc60_height: lower.map_or(self.avc60_height, |h| h.min(self.avc60_height)),
+            ..self
+        }
+    }
+
+    /// This build's limits, as this run may use them.
+    pub fn current() -> Self {
+        static CURRENT: std::sync::OnceLock<BuildLimits> = std::sync::OnceLock::new();
+        *CURRENT.get_or_init(|| {
+            LIMITS.with_avc60(std::env::var("CATTUBE_AVC60_HEIGHT").ok().as_deref())
+        })
+    }
 
     fn codecs_limited(self) -> bool {
         self.codecs.len() < Codec::ALL.len()
@@ -504,7 +528,8 @@ pub fn resolution_label(h: u32) -> String {
 /// On low-power TV boxes (`low_power = true`):
 /// - H.264 up to 720p allows up to 60 fps (hardware decoders such as Amlogic
 ///   S905X handle 720p60 H.264 smoothly), while higher resolutions and other
-///   codecs still prefer `<= 30 fps`.
+///   codecs still prefer `<= 30 fps`. `CATTUBE_AVC60_HEIGHT` raises the 720p
+///   for a device whose player keeps up (zero-copy video on the S905X).
 /// - When the preferred codec is not AV1, fallbacks exclude AV1
 ///   (`[vcodec!^=av01]`) before trying any codec so boxes without an AV1
 ///   hardware decoder do not silently drop into software AV1 decoding.
@@ -512,7 +537,7 @@ pub fn resolution_label(h: u32) -> String {
 /// A build limited by `CATTUBE_MAX_HEIGHT` / `CATTUBE_CODECS` never asks for
 /// more: every choice, the last fallbacks too, keeps within [`LIMITS`].
 pub fn format_string(max_h: u32, codec: Codec, hdr: bool, low_power: bool) -> String {
-    format_string_in(LIMITS, max_h, codec, hdr, low_power)
+    format_string_in(BuildLimits::current(), max_h, codec, hdr, low_power)
 }
 
 fn format_string_in(
@@ -562,21 +587,22 @@ fn format_string_in(
     };
     let pair = |filter: &str| format!("bv*{filter}{lim}+ba/b{filter}{lim}");
     let mut parts = Vec::new();
+    let hfr = limits.avc60_height;
     match codec {
         Codec::Avc => {
-            if max_h > 720 {
-                // Keep >720p at <=30 fps (e.g. 1080p30) before stepping down to 720p60 H.264.
+            if max_h > hfr {
+                // Keep >`hfr` at <=30 fps (e.g. 1080p30) before stepping down to `hfr` 60 fps H.264.
                 // Note: `{h}` comes first so the OSD's `height<=(%d+)` match still sees `max_h`.
                 parts.push(format!(
                     "({})",
-                    pair(&format!("{h}[height>720]{sdr}[fps<=30]{preferred}"))
+                    pair(&format!("{h}[height>{hfr}]{sdr}[fps<=30]{preferred}"))
                 ));
                 parts.push(format!(
                     "({})",
-                    pair(&format!("[height<=720]{sdr}[fps<=?60]{preferred}"))
+                    pair(&format!("[height<={hfr}]{sdr}[fps<=?60]{preferred}"))
                 ));
             } else if max_h > 0 {
-                // Up to 720p H.264 allows up to 60 fps (and unknown fps on live streams).
+                // Up to `hfr` H.264 allows up to 60 fps (and unknown fps on live streams).
                 parts.push(format!(
                     "({})",
                     pair(&format!("{h}{sdr}[fps<=?60]{preferred}"))
@@ -1362,6 +1388,7 @@ mod tests {
         let lim = BuildLimits {
             max_height: 1080,
             codecs: &[Codec::Vp9, Codec::Avc],
+            ..BuildLimits::NONE
         };
         assert_eq!(lim.resolutions(), vec![1080, 720, 480]);
         assert_eq!(BuildLimits::NONE.resolutions(), RESOLUTIONS.to_vec());
@@ -1458,6 +1485,24 @@ mod tests {
         ));
         assert!(
             avc1080.contains(")/(bv*[height<=720][dynamic_range=?SDR][fps<=?60][vcodec^=avc1]+ba/")
+        );
+
+        // A device that keeps up with 1080p60 H.264 asks for it first.
+        let hfr = BuildLimits {
+            avc60_height: 1080,
+            ..BuildLimits::NONE
+        };
+        assert!(
+            format_string_in(hfr, 1080, Codec::Avc, false, true)
+                .starts_with("(bv*[height<=1080][dynamic_range=?SDR][fps<=?60][vcodec^=avc1]+ba/")
+        );
+        assert_eq!(hfr.with_avc60(Some("720")).avc60_height, 720);
+        assert_eq!(hfr.with_avc60(Some("2160")).avc60_height, 1080);
+        assert_eq!(hfr.with_avc60(Some("x")).avc60_height, 1080);
+        assert_eq!(hfr.with_avc60(None).avc60_height, 1080);
+        assert!(
+            format_string_in(hfr, 2160, Codec::Avc, false, true)
+                .starts_with("(bv*[height<=2160][height>1080][dynamic_range=?SDR][fps<=30]")
         );
 
         // Best (0) carries no height<= cap so the OSD quality menu still detects Best.
