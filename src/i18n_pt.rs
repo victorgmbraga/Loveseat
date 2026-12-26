@@ -98,6 +98,9 @@ pub fn translate(text: &str) -> &str {
         "Could not play this video" => "Não foi possível reproduzir este vídeo",
         "The video took too long to start" => "O vídeo demorou demais para começar",
         "This video is not available" => "Este vídeo não está disponível",
+        "YouTube asked to confirm you are not a robot; try again later" => {
+            "O YouTube pediu para confirmar que você não é um robô; tente mais tarde"
+        }
         "YouTube blocked playback; try updating the player in Settings" => {
             "O YouTube bloqueou a reprodução; tente atualizar o player em Configurações"
         }

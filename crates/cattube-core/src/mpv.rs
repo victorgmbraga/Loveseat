@@ -405,6 +405,7 @@ pub struct IpcConn {
     woke: bool,
     pending: Vec<u8>,
     discarding: bool,
+    file_failed: bool,
     eof: bool,
 }
 
@@ -426,6 +427,7 @@ impl IpcConn {
             woke: false,
             pending: Vec::new(),
             discarding: false,
+            file_failed: false,
             eof: false,
         })
     }
@@ -433,6 +435,15 @@ impl IpcConn {
     /// The player closed the connection (it quit).
     pub fn closed(&self) -> bool {
         self.eof
+    }
+
+    /// Whether the last file ended with an error, not with its end or a quit.
+    /// Also reads what a player that has just closed left in the socket.
+    pub fn file_failed(&mut self) -> bool {
+        while let Some(line) = self.line(Duration::from_millis(50)) {
+            self.keep_event(&line);
+        }
+        self.file_failed
     }
 
     /// One line, or `None` after `timeout` without one.
@@ -494,6 +505,10 @@ impl IpcConn {
             return;
         };
         match v.get("event").and_then(Json::as_str) {
+            Some("start-file") => self.file_failed = false,
+            Some("end-file") => {
+                self.file_failed = v.get("reason").and_then(Json::as_str) == Some("error");
+            }
             Some("client-message") => {
                 if let Some(args) = v.get("args").and_then(Json::as_arr) {
                     self.messages.push(
@@ -895,6 +910,27 @@ mod tests {
         assert!(!quit_and_wait(&path, Duration::from_millis(30)));
         drop(stuck);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_failed_file_is_known_even_after_the_player_closes() {
+        let failed = |events: &[&str]| {
+            let (a, mut peer) = UnixStream::pair().unwrap();
+            let mut conn = IpcConn::from_stream(a).unwrap();
+            for e in events {
+                writeln!(peer, "{e}").unwrap();
+            }
+            drop(peer);
+            // Writing to the closed socket must not lose what was left in it.
+            let _ = conn.command(&[Arg::Str("get_property"), Arg::Str("pause")]);
+            conn.file_failed()
+        };
+        let start = r#"{"event":"start-file"}"#;
+        let error = r#"{"event":"end-file","reason":"error"}"#;
+        assert!(failed(&[start, error]));
+        assert!(!failed(&[start, error, start]));
+        assert!(!failed(&[start, r#"{"event":"end-file","reason":"quit"}"#]));
+        assert!(!failed(&[]));
     }
 
     #[test]
