@@ -1,12 +1,18 @@
 //! Build-time branding, for a build made only for yourself:
 //!   CATTUBE_NAME="My Tube"     the name shown in the app and its window
-//!   CATTUBE_LOGO=/path/to.png  a square PNG drawn instead of the loveseat mark
+//!   CATTUBE_LOGO=/path/to.png  a PNG drawn instead of the loveseat mark
+//!   CATTUBE_HIDE_NAME=1        no name next to the logo (for one that has it)
 //! Unset, the app is Loveseat with its own mark.
 use std::{env, fs, path::PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=CATTUBE_NAME");
     println!("cargo:rerun-if-env-changed=CATTUBE_LOGO");
+    println!("cargo:rerun-if-env-changed=CATTUBE_HIDE_NAME");
+    println!("cargo:rustc-check-cfg=cfg(hide_name)");
+    if env::var("CATTUBE_HIDE_NAME").is_ok_and(|v| v.trim() == "1") {
+        println!("cargo:rustc-cfg=hide_name");
+    }
     let name = env::var("CATTUBE_NAME")
         .ok()
         .map(|n| n.trim().to_string())

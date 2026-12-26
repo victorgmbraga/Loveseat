@@ -2,7 +2,8 @@
 # Build dist/cattube-<version>-<arch>.tar.gz for this machine's architecture:
 # the binary, the player files, the desktop entry and icon, and install.sh.
 # Needs mpv, curl and Python 3 on the system it runs on.
-# CATTUBE_NAME and CATTUBE_LOGO (a PNG) brand a build made for yourself:
+# CATTUBE_NAME, CATTUBE_LOGO (a PNG) and CATTUBE_HIDE_NAME=1 (no name next to
+# the logo) brand a build made for yourself:
 # the app, its desktop entry and its icon (see build.rs).
 # CATTUBE_MAX_HEIGHT and CATTUBE_CODECS limit what the build plays
 # (see crates/cattube-core/build.rs).

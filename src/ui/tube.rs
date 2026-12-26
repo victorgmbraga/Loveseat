@@ -305,19 +305,42 @@ fn backdrop(c: &C, v: &View, tile: Option<&Tile>) {
 // ---------------------------------------------------------------- header
 
 /// The app's mark: the logo given at build time (`CATTUBE_LOGO`), else
-/// Loveseat's own sofa in the accent colour.
-fn mark(c: &C, x: f32, cy: f32, size: f32, alpha: u8) {
+/// Loveseat's own sofa in the accent colour. Returns its width.
+fn mark(c: &C, x: f32, cy: f32, size: f32, alpha: u8) -> f32 {
     let tint = Color32::from_white_alpha(alpha);
-    if let Some((tex, [w, h])) = crate::brand::logo(&c.ctx) {
-        // Fit the logo's height to the mark's, keeping its shape.
-        let lh = size;
-        let lw = (lh * w / h).min(size * 2.0);
+    if let Some((tex, logo)) = crate::brand::logo(&c.ctx) {
+        // As tall as the mark. Without the name next to it, a wide logo may
+        // go on up to the tab bar.
+        let max_w = if crate::brand::SHOW_NAME {
+            size * 2.0
+        } else {
+            152.0
+        };
+        let [lw, lh] = crate::brand::fit(logo, size, max_w);
         c.image(c.r(x, cy - lh / 2.0, lw, lh), tex, tint);
+        return lw;
     } else if let Some((tex, [w, h])) = crate::brand::mark(&c.ctx) {
         // Wider than tall: a little over the square it stands for.
         let mw = size * 34.0 / 30.0;
         let mh = mw * h / w;
         c.image(c.r(x + (size - mw) / 2.0, cy - mh / 2.0, mw, mh), tex, tint);
+    }
+    size
+}
+
+/// The mark and, unless the build hides it, the app's name after it.
+fn brand(c: &C, cy: f32, size: f32, alpha: u8, text_size: f32, color: Color32) {
+    let w = mark(c, 52.0, cy, size, alpha);
+    if crate::brand::SHOW_NAME {
+        c.text(
+            52.0 + (w + 10.0).max(40.0),
+            cy,
+            Align2::LEFT_CENTER,
+            crate::brand::NAME,
+            text_size,
+            color,
+            Weight::Semibold,
+        );
     }
 }
 
@@ -326,16 +349,7 @@ fn mark(c: &C, x: f32, cy: f32, size: f32, alpha: u8) {
 fn header(c: &C, v: &View, focus: Option<usize>) {
     let k = ease(c, "tube-header", 0.4);
     let y = 26.0 - 14.0 * (1.0 - k);
-    mark(c, 52.0, y + 26.0, 30.0, 255);
-    c.text(
-        92.0,
-        y + 26.0,
-        Align2::LEFT_CENTER,
-        crate::brand::NAME,
-        22.0,
-        theme::text(),
-        Weight::Semibold,
-    );
+    brand(c, y + 26.0, 30.0, 255, 22.0, theme::text());
     let labels: Vec<&str> = Section::ALL.iter().map(|s| tr(s.label())).collect();
     let name = tr("Settings");
     let acct_w = c.text_width(name, 16.0, Weight::Semibold) + 76.0;
@@ -1217,15 +1231,13 @@ fn draw_menu(
 fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
     backdrop(c, v, None);
     let k = ease(c, "tube-settings-in", 0.35);
-    mark(c, 52.0, 52.0, 26.0, (255.0 * k) as u8);
-    c.text(
-        92.0,
+    brand(
+        c,
         52.0,
-        Align2::LEFT_CENTER,
-        crate::brand::NAME,
+        26.0,
+        (255.0 * k) as u8,
         19.0,
         theme::rgba(theme::INK, 200),
-        Weight::Semibold,
     );
     widgets::title(c, 64.0, 92.0, tr("Settings"), 30.0);
     let rows = tube::setting_rows(v.prefs.sponsorblock);
