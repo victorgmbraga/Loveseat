@@ -96,12 +96,13 @@ Loveseat is built without the `wgpu` (Vulkan) renderer by default, on every arch
 
 ### Your own name and logo
 
-For a build made only for yourself, two build-time variables change the app's name and logo. Without them nothing changes, and the released packages built by CI always keep Loveseat's own name and mark.
+For a build made only for yourself, three build-time variables change the app's name and logo. Without them nothing changes, and the released packages built by CI always keep Loveseat's own name and mark.
 
 | Variable | What it changes |
 |---|---|
 | `CATTUBE_NAME` | The name in the window title, the header, Settings and the desktop entry (menus and launchers) |
 | `CATTUBE_LOGO` | A PNG drawn in place of the loveseat mark (in the header and on the channel and Settings screens), also installed as the desktop icon |
+| `CATTUBE_HIDE_NAME` | With `1`, hides the name next to the logo (in the header and Settings), for a logo that already has the name drawn. The window title, the version line in Settings and the desktop entry keep the name |
 
 Build the package with them and install it as usual (on the TV box too, for `aarch64`):
 
@@ -111,7 +112,7 @@ tar -xzf dist/cattube-*-"$(uname -m)".tar.gz -C dist
 dist/cattube-*-"$(uname -m)"/install.sh
 ```
 
-- **The logo:** it must be a PNG (SVG is not accepted), square or wider than tall, with a transparent background and at least 256 px tall. In the app it is drawn at the height of the original mark, keeping its proportions. If the file is missing or is not a PNG, the build stops with an error.
+- **The logo:** it must be a PNG (SVG is not accepted), square or wider than tall, with a transparent background and at least 256 px tall. In the app it is drawn at the height of the original mark, keeping its proportions. Next to the name, a logo more than twice as wide as tall is scaled down to fit; with `CATTUBE_HIDE_NAME=1` the limit goes up to about five times its height. If the file is missing or is not a PNG, the build stops with an error.
 - **Installing over an earlier install:** `install.sh` copies only the icon the package has (`share/pixmaps/io.github.coderastic.CatTube.png` for a logo, the loveseat SVG otherwise) and removes the other one left by an earlier install.
 - **A plain `cargo build`:** it reads the same variables, but then only the app changes. The desktop entry and the icon come from `packaging/tarball.sh`.
 - **What stays the same:** (also after the change from CatTube to Loveseat) the `cattube` command, the `~/.config/cattube` and `~/.local/share/cattube` folders, and the internal id `io.github.coderastic.CatTube` (window app id and desktop file name). Settings, history and CatosTV keep working as before.

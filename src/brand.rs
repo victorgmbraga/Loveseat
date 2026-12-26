@@ -1,10 +1,21 @@
 //! The app's name and logo, fixed at build time (see `build.rs`):
-//! `CATTUBE_NAME` and `CATTUBE_LOGO` brand a build made for yourself.
+//! `CATTUBE_NAME`, `CATTUBE_LOGO` and `CATTUBE_HIDE_NAME` brand a build made for yourself.
 
 use eframe::egui::{self, TextureHandle, TextureOptions};
 
 /// The name shown in the header, Settings and the window title.
 pub const NAME: &str = env!("CATTUBE_APP_NAME");
+
+/// Whether the name is written next to the logo. Not with
+/// `CATTUBE_HIDE_NAME=1`, for a logo that already has it drawn.
+pub const SHOW_NAME: bool = !cfg!(hide_name);
+
+/// The logo's size on screen: `height` tall, or less when it is so wide that
+/// it would pass `max_width`. It always keeps its shape.
+pub fn fit([w, h]: [f32; 2], height: f32, max_width: f32) -> [f32; 2] {
+    let k = (height / h).min(max_width / w);
+    [w * k, h * k]
+}
 
 /// The PNG given as `CATTUBE_LOGO`; empty for Loveseat's own mark.
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.png"));
@@ -70,6 +81,13 @@ fn texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_logo_keeps_its_shape_within_its_space() {
+        assert_eq!(fit([256.0, 256.0], 30.0, 60.0), [30.0, 30.0]);
+        assert_eq!(fit([1024.0, 256.0], 30.0, 152.0), [120.0, 30.0]);
+        assert_eq!(fit([1024.0, 256.0], 30.0, 60.0), [60.0, 15.0]);
+    }
 
     #[test]
     fn the_mark_takes_the_accent_colour() {

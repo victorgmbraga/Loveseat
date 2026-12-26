@@ -96,12 +96,13 @@ Por padrão, o Loveseat é compilado sem o renderizador `wgpu` (Vulkan), em toda
 
 ### Nome e logo próprios
 
-Para uma compilação só sua, duas variáveis de compilação trocam o nome e o logo do app. Sem elas, nada muda, e os pacotes publicados pelo CI mantêm sempre o nome e a marca do Loveseat.
+Para uma compilação só sua, três variáveis de compilação trocam o nome e o logo do app. Sem elas, nada muda, e os pacotes publicados pelo CI mantêm sempre o nome e a marca do Loveseat.
 
 | Variável | O que muda |
 |---|---|
 | `CATTUBE_NAME` | O nome no título da janela, no cabeçalho, nas Configurações e no atalho (menus e lançadores) |
 | `CATTUBE_LOGO` | Um PNG que aparece no lugar da marca do sofá (no cabeçalho e nas telas de canal e de Configurações) e também é instalado como ícone do atalho |
+| `CATTUBE_HIDE_NAME` | Com `1`, esconde o nome ao lado do logo (no cabeçalho e nas Configurações), para um logo que já traz o nome desenhado. O título da janela, a linha da versão nas Configurações e o atalho continuam com o nome |
 
 Gere o pacote com elas e instale como de costume (no aparelho de TV também, em `aarch64`):
 
@@ -111,7 +112,7 @@ tar -xzf dist/cattube-*-"$(uname -m)".tar.gz -C dist
 dist/cattube-*-"$(uname -m)"/install.sh
 ```
 
-- **O logo:** precisa ser PNG (SVG não é aceito), quadrado ou mais largo que alto, com fundo transparente e pelo menos 256 px de altura. No app, ele aparece na altura da marca original, mantendo as proporções. Se o arquivo não existir ou não for PNG, a compilação para com um erro.
+- **O logo:** precisa ser PNG (SVG não é aceito), quadrado ou mais largo que alto, com fundo transparente e pelo menos 256 px de altura. No app, ele aparece na altura da marca original, mantendo as proporções. Ao lado do nome, um logo com mais do dobro da altura em largura é reduzido para caber; com `CATTUBE_HIDE_NAME=1`, o limite sobe para cerca de cinco vezes a altura. Se o arquivo não existir ou não for PNG, a compilação para com um erro.
 - **Instalar por cima de uma instalação anterior:** o `install.sh` copia só o ícone que o pacote tem (`share/pixmaps/io.github.coderastic.CatTube.png` para um logo, o SVG do sofá no caso contrário) e remove o outro, deixado por uma instalação anterior.
 - **Um `cargo build` comum:** lê as mesmas variáveis, mas aí só o app muda. O atalho e o ícone vêm do `packaging/tarball.sh`.
 - **O que continua igual:** (também depois da troca de CatTube para Loveseat) o comando `cattube`, as pastas `~/.config/cattube` e `~/.local/share/cattube` e o identificador interno `io.github.coderastic.CatTube` (app id da janela e nome do arquivo do atalho). As configurações, o histórico e a CatosTV continuam funcionando como antes.
