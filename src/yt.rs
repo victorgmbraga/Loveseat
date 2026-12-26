@@ -1450,6 +1450,14 @@ impl PlayerHandle {
         }
     }
 
+    /// Forget mpv's error output so far: a new load explains only its own failure.
+    fn clear_log(&self) {
+        let (lock, _) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.log.clear();
+        guard.log_bytes = 0;
+    }
+
     /// Return the process exit status, whether CatTube stopped it intentionally,
     /// and the tail of mpv's error output (waiting briefly for EOF on the pipe).
     fn failure_info(&self, wait_log: Duration) -> (Option<std::process::ExitStatus>, bool, String) {
@@ -2014,7 +2022,7 @@ fn connect_to_player(
     }
 }
 
-/// Turn an early mpv exit (before playback started) into a friendly toast
+/// Turn an mpv exit into a friendly toast
 /// key, or `None` when the user closed mpv cleanly or CatTube replaced it.
 fn classify_player_error(
     status: Option<std::process::ExitStatus>,
@@ -2046,8 +2054,11 @@ fn classify_player_error(
     {
         return Some("This video is not available");
     }
+    // The address is what YouTube distrusts: updating the player does not help.
+    if lower.contains("not a bot") {
+        return Some("YouTube asked to confirm you are not a robot; try again later");
+    }
     if [
-        "not a bot",
         "http error 403",
         "403 forbidden",
         "unable to extract",
@@ -2098,7 +2109,24 @@ fn classify_player_error(
     {
         return Some("Could not start video playback; check quality or codec in Settings");
     }
-    Some("Could not play this video")
+    Some(COULD_NOT_PLAY)
+}
+
+const COULD_NOT_PLAY: &str = "Could not play this video";
+
+/// Why the player that is closing (or gone) failed, once it has exited.
+/// `None`: the viewer or CatTube closed it.
+fn playback_failure(player: &PlayerHandle) -> Option<&'static str> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !player.exited() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (status, stopped_by_app, log) = player.failure_info(Duration::from_millis(200));
+    let msg = classify_player_error(status, stopped_by_app, &log, false)?;
+    if !log.trim().is_empty() {
+        eprintln!("cattube: playback failed:\n{}", log.trim());
+    }
+    Some(msg)
 }
 
 /// YouTube's pick for what follows `id`, delivered on `tx`.
@@ -2170,6 +2198,38 @@ fn skip_segment(
     to_end && !looping
 }
 
+/// Before loading the same video in another quality: if that fails mpv stays
+/// open, so that [`quality_loaded`] can tell and the video can be loaded again.
+fn begin_quality_load(conn: &mut mpv::IpcConn, player: &PlayerHandle) {
+    player.clear_log();
+    let _ = conn.command(&[Arg::Str("set_property"), Arg::Str("idle"), Arg::Str("yes")]);
+}
+
+fn mark_not_loaded(conn: &mut mpv::IpcConn) {
+    let _ = conn.command(&[
+        Arg::Str("set_property"),
+        Arg::Str("user-data/cattube/loaded"),
+        Arg::Str(""),
+    ]);
+    conn.clear_observed("user-data/cattube/loaded");
+}
+
+/// Whether the quality change asked for has loaded (`Some(true)`), failed
+/// (`Some(false)`) or is still loading.
+fn quality_loaded(conn: &mut mpv::IpcConn, id: &str) -> Option<bool> {
+    if conn.get_bool("idle-active") == Some(true) {
+        return Some(false);
+    }
+    if conn.get_str("user-data/cattube/loaded").as_deref() == Some(id)
+        && conn.get_f64("time-pos").is_some()
+    {
+        // From here mpv closes when this video ends or fails, as usual.
+        let _ = conn.command(&[Arg::Str("set_property"), Arg::Str("idle"), Arg::Str("no")]);
+        return Some(true);
+    }
+    None
+}
+
 /// Quality from the control bar: same video, same place (live streams omit
 /// `start=` so mpv rejoins at the live edge).
 fn change_quality(
@@ -2196,6 +2256,7 @@ fn change_quality(
             mpv::option_value(&title)
         ),
     };
+    mark_not_loaded(conn);
     loadfile_replace(conn, &cur.watch_url(), &opts);
     osd(
         conn,
@@ -2222,13 +2283,8 @@ fn change_quality_direct(
         Arg::Str("ytdl-format"),
         Arg::Str(&fmt),
     ]);
-    let _ = conn.command(&[
-        Arg::Str("set_property"),
-        Arg::Str("user-data/cattube/loaded"),
-        Arg::Str(""),
-    ]);
     conn.clear_observed("eof-reached");
-    conn.clear_observed("user-data/cattube/loaded");
+    mark_not_loaded(conn);
     let media_title = safe_media_title(title);
     let uri = stream::edl_uri(&sel.video_url, sel.audio_url.as_deref());
     let opts = stream::loadfile_options(
@@ -2693,6 +2749,7 @@ fn reload_streams(
     early: bool,
     chapter_file: &mut ChapterFile,
 ) -> Result<Option<ResolvedStream>, ()> {
+    player.clear_log();
     let _ = conn.command(&[
         Arg::Str("script-message-to"),
         Arg::Str("cattube_osd"),
@@ -2976,6 +3033,8 @@ pub fn spawn_watcher(
                     fetch_card_thumbnail(s.cache.clone(), n.id.clone(), width, s.low_power)
                 });
                 let mut pending_reattach: Option<stream::SelectedPlayback> = None;
+                // A quality change is loading.
+                let mut quality_pending = false;
                 // Where this video was last reloaded after a cut-out or a stall.
                 let mut reloaded_at: Option<f64> = None;
                 let mut stall = Stall::default();
@@ -3063,6 +3122,7 @@ pub fn spawn_watcher(
                         || segments_pending
                         || thumb_job.is_some()
                         || pending_reattach.is_some()
+                        || quality_pending
                     {
                         Duration::from_millis(250)
                     } else if poll_pos || !observed {
@@ -3178,6 +3238,8 @@ pub fn spawn_watcher(
                             last = (p, dur);
                         }
                         conn.clear_observed("eof-reached");
+                        begin_quality_load(&mut conn, &player);
+                        quality_pending = true;
                         if let Some(resolved) = &cur_resolved
                             && let Some(sel) =
                                 stream::select_stream(resolved, h, s.codec, s.hdr, s.low_power)
@@ -3228,6 +3290,17 @@ pub fn spawn_watcher(
                     } else {
                         conn.get_bool("eof-reached").unwrap_or(false)
                     } || skipped_to_end;
+                    // The new quality did not load: load the video again, once.
+                    let quality_failed = quality_pending
+                        && !quit_sent
+                        && jump.is_none()
+                        && match quality_loaded(&mut conn, &cur.id) {
+                            Some(loaded) => {
+                                quality_pending = false;
+                                !loaded
+                            }
+                            None => false,
+                        };
                     // A stream that cut out ends like a finished video, or
                     // waits for data that never comes: get fresh streams and
                     // go on from the same place.
@@ -3256,9 +3329,9 @@ pub fn spawn_watcher(
                         stall = Stall::default();
                         false
                     };
-                    if interrupted || stalled {
+                    if interrupted || stalled || quality_failed {
                         let mut gone = false;
-                        if player::may_recover(last.0, reloaded_at) {
+                        if quality_failed || player::may_recover(last.0, reloaded_at) {
                             reloaded_at = Some(last.0);
                             stall = Stall::default();
                             pending_reattach = None;
@@ -3269,7 +3342,8 @@ pub fn spawn_watcher(
                                 LoadTarget {
                                     tile: &cur,
                                     height: cur_height,
-                                    start: last.0,
+                                    // Live streams rejoin at the live edge.
+                                    start: if live { 0.0 } else { last.0 },
                                 },
                                 cur_resolved.as_ref().map(|r| r.source),
                                 video_started_at.elapsed() < Duration::from_secs(30),
@@ -3283,19 +3357,25 @@ pub fn spawn_watcher(
                                 Err(()) => gone = true,
                             }
                         }
-                        ended.positions.push((cur.id.clone(), last.0, last.1));
+                        if !live {
+                            ended.positions.push((cur.id.clone(), last.0, last.1));
+                        }
                         if !gone {
                             let _ = conn.command(&[Arg::Str("quit")]);
                         }
                         player.reap_or_kill(Duration::from_secs(1));
+                        let mut why = COULD_NOT_PLAY;
                         if gone {
-                            let (status, stopped_by_app, _) = player.failure_info(Duration::ZERO);
-                            // Closed by the viewer meanwhile: nothing to say.
-                            if stopped_by_app || status.is_some_and(|s| s.success()) {
-                                break 'videos;
+                            match playback_failure(&player) {
+                                Some(msg) => why = msg,
+                                // Closed by the viewer meanwhile: nothing to say.
+                                None => break 'videos,
                             }
                         }
-                        ended.error = Some("Stream interrupted. Your place is saved.".into());
+                        if why == COULD_NOT_PLAY && !live {
+                            why = "Stream interrupted. Your place is saved.";
+                        }
+                        ended.error = Some(why.into());
                         break 'videos;
                     }
                     if eof && looping && !skipped_to_end {
@@ -3360,6 +3440,7 @@ pub fn spawn_watcher(
                         }
                         cur = n;
                         cur_start = 0.0;
+                        player.clear_log();
                         if direct_extract_enabled() {
                             if prefetched.as_ref().is_some_and(|(id, _)| id == &cur.id) {
                                 pending_rx = None;
@@ -3392,6 +3473,12 @@ pub fn spawn_watcher(
                             conn.clear_observed("duration");
                             conn.clear_observed("metadata/by-key/ytdl_is_live");
                             loadfile_replace(&mut conn, &cur.watch_url(), &opts);
+                            // A quality change may have left it open on failure.
+                            let _ = conn.command(&[
+                                Arg::Str("set_property"),
+                                Arg::Str("idle"),
+                                Arg::Str("no"),
+                            ]);
                             // The end left it paused on the last frame (for the card).
                             let _ = conn.command(&[
                                 Arg::Str("set_property"),
@@ -3409,14 +3496,9 @@ pub fn spawn_watcher(
                 }
             }
             drop(cur_chapter_file);
-            if initial_load_failed {
-                let (status, stopped_by_app, log) = player.failure_info(Duration::from_millis(200));
-                if let Some(msg) = classify_player_error(status, stopped_by_app, &log, false) {
-                    if !log.trim().is_empty() {
-                        eprintln!("cattube: playback failed:\n{}", log.trim());
-                    }
-                    ended.error = Some(msg.to_string());
-                }
+            // Any video that failed says why, not only the first one.
+            if ended.error.is_none() && (initial_load_failed || conn.file_failed()) {
+                ended.error = playback_failure(&player).map(str::to_string);
             }
             related_requests.begin();
             done(ended);
@@ -3556,8 +3638,14 @@ mod player_tests {
                 "[ytdl_hook] ERROR: Sign in to confirm you're not a bot",
                 false
             ),
+            Some("YouTube asked to confirm you are not a robot; try again later")
+        );
+        assert_eq!(
+            classify_player_error(status, false, "[ffmpeg] https: HTTP error 403", false),
             Some("YouTube blocked playback; try updating the player in Settings")
         );
+        handle.clear_log();
+        assert!(handle.failure_info(Duration::ZERO).2.is_empty());
         assert_eq!(
             classify_player_error(
                 status,
